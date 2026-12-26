@@ -1,8 +1,8 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Post } from "@nestjs/common";
+import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post } from "@nestjs/common";
 import { CanWrite, Roles } from "../../common/auth/decorators";
 import { ZodValidationPipe } from "../../common/http/zod-validation.pipe";
 import { Ctx, RequestContext } from "../../common/http/request-context.decorator";
-import { CreateLevelTypeDto, CreateNodeDto, MoveNodeDto } from "./locations.dto";
+import { CreateLevelTypeDto, CreateNodeDto, MoveNodeDto, UpdateLevelTypeDto, UpdateNodeDto } from "./locations.dto";
 import { LocationsService } from "./locations.service";
 
 @Controller()
@@ -20,6 +20,18 @@ export class LocationsController {
     return this.locations.createLevelType(ctx, dto);
   }
 
+  @Roles("admin")
+  @Patch("level-types/:id")
+  updateLevelType(@Ctx() ctx: RequestContext, @Param("id", ParseUUIDPipe) id: string, @Body(new ZodValidationPipe(UpdateLevelTypeDto)) dto: UpdateLevelTypeDto) {
+    return this.locations.updateLevelType(ctx, id, dto);
+  }
+
+  @Roles("admin")
+  @Delete("level-types/:id")
+  deleteLevelType(@Ctx() ctx: RequestContext, @Param("id", ParseUUIDPipe) id: string) {
+    return this.locations.deleteLevelType(ctx, id);
+  }
+
   @Get("nodes/tree")
   tree(@Ctx() ctx: RequestContext) {
     return this.locations.tree(ctx);
@@ -29,6 +41,18 @@ export class LocationsController {
   @Post("nodes")
   createNode(@Ctx() ctx: RequestContext, @Body(new ZodValidationPipe(CreateNodeDto)) dto: CreateNodeDto) {
     return this.locations.createNode(ctx, dto);
+  }
+
+  @CanWrite()
+  @Patch("nodes/:id")
+  updateNode(@Ctx() ctx: RequestContext, @Param("id", ParseUUIDPipe) id: string, @Body(new ZodValidationPipe(UpdateNodeDto)) dto: UpdateNodeDto) {
+    return this.locations.updateNode(ctx, id, dto);
+  }
+
+  @CanWrite()
+  @Delete("nodes/:id")
+  deleteNode(@Ctx() ctx: RequestContext, @Param("id", ParseUUIDPipe) id: string) {
+    return this.locations.deleteNode(ctx, id);
   }
 
   @CanWrite()

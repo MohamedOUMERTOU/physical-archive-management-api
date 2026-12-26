@@ -7,7 +7,7 @@ import { RequestContext } from "../../common/http/request-context.decorator";
 import { HistoryService } from "../history/history.service";
 import { TenancyService } from "../tenancy/tenancy.service";
 import { assertNodeOnHand } from "../../common/rules/folder-status";
-import { CreateLevelTypeDto, CreateNodeDto, MoveNodeDto } from "./locations.dto";
+import { CreateLevelTypeDto, CreateNodeDto, MoveNodeDto, UpdateLevelTypeDto, UpdateNodeDto } from "./locations.dto";
 
 type Node = typeof nodes.$inferSelect;
 export type TreeNode = Node & { children: TreeNode[] };
@@ -24,8 +24,41 @@ export class LocationsService {
   // ---------- levels ----------
 
   async createLevelType(ctx: RequestContext, dto: CreateLevelTypeDto) {
-    const [level] = await this.db.insert(levelTypes).values({ ...dto, tenantId: ctx.tenantId }).returning();
+    const { beforeLevelId, depth: asked, ...values } = dto;
+    return this.db.transaction(async (tx) => {
+      const existing = await tx.select().from(levelTypes).where(eq(levelTypes.tenantId, ctx.tenantId)).for("update");
+      let depth = asked ?? (existing.length ? Math.max(...existing.map((l) => l.depth)) + 1 : 0);
+      if (beforeLevelId) {
+        const before = existing.find((l) => l.id === beforeLevelId);
+        if (!before) throw new NotFoundException("Level not found");
+        depth = before.depth;
+        // Shift the smaller levels down one step. Their order does not change, so every place stays valid.
+        // Two steps (+1000 then -999) because depth is unique per tenant.
+        const below = and(eq(levelTypes.tenantId, ctx.tenantId), sql`${levelTypes.depth} >= ${depth}`);
+        await tx.update(levelTypes).set({ depth: sql`${levelTypes.depth} + 1000` }).where(below);
+        await tx.update(levelTypes).set({ depth: sql`${levelTypes.depth} - 999` })
+          .where(and(eq(levelTypes.tenantId, ctx.tenantId), sql`${levelTypes.depth} >= 1000`));
+      }
+      const [level] = await tx.insert(levelTypes).values({ ...values, depth, tenantId: ctx.tenantId }).returning();
+      return level;
+    });
+  }
+
+  async updateLevelType(ctx: RequestContext, id: string, dto: UpdateLevelTypeDto) {
+    const [level] = await this.db.update(levelTypes).set({ name: dto.name })
+      .where(and(eq(levelTypes.tenantId, ctx.tenantId), eq(levelTypes.id, id))).returning();
+    if (!level) throw new NotFoundException("Level not found");
     return level;
+  }
+
+  /** Only a level no place uses yet: a level added by mistake. The others keep their order. */
+  async deleteLevelType(ctx: RequestContext, id: string) {
+    const [level] = await this.db.select().from(levelTypes).where(and(eq(levelTypes.tenantId, ctx.tenantId), eq(levelTypes.id, id)));
+    if (!level) throw new NotFoundException("Level not found");
+    const [{ used }] = await this.db.select({ used: count() }).from(nodes).where(eq(nodes.levelTypeId, id));
+    if (used > 0) throw new BadRequestException(`Level ${level.name} is used by ${used} place(s): it cannot be deleted`);
+    await this.db.delete(levelTypes).where(eq(levelTypes.id, id));
+    return { deleted: true };
   }
 
   listLevelTypes(ctx: RequestContext) {
@@ -40,13 +73,17 @@ export class LocationsService {
       await this.tenancy.assertOrganisationAccess(ctx, dto.organisationId, "write");
       await this.tenancy.assertOrganisationOpen(ctx, dto.organisationId);
     }
+    const level = await this.getLevel(ctx, dto.levelTypeId);
     const id = randomUUID();
     let path = id;
     if (dto.parentId) {
       const parent = await this.getNode(ctx, dto.parentId);
       assertNodeOnHand(parent, "put anything in it");
+      await this.assertCanContain(ctx, parent, level);
       await this.assertHasRoom(ctx, parent);
       path = `${parent.path}/${id}`;
+    } else if (level.canHoldDocuments) {
+      throw new BadRequestException(`A ${level.name} goes inside a place (room, shelf…), not at the top`);
     }
     const { withQr, ...values } = dto;
     const [node] = await this.db.insert(nodes).values({
@@ -94,6 +131,7 @@ export class LocationsService {
       assertNodeOnHand(node, "move it");
       const target = await this.getNode(ctx, dto.toParentId);
       assertNodeOnHand(target, "put anything in it");
+      await this.assertCanContain(ctx, target, await this.getLevel(ctx, node.levelTypeId));
       if (target.path === node.path || target.path.startsWith(node.path + "/")) {
         throw new BadRequestException("Cannot move a node inside itself");
       }
@@ -111,6 +149,52 @@ export class LocationsService {
       const [moved] = await tx.select().from(nodes).where(eq(nodes.id, node.id));
       return moved;
     });
+  }
+
+  /**
+   * Fix a place's cote, label or capacity. Same rights as moving it: write access for a box,
+   * admin for a shared place. The capacity cannot go below what it already holds.
+   */
+  async updateNode(ctx: RequestContext, id: string, dto: UpdateNodeDto) {
+    const node = await this.getNode(ctx, id);
+    await this.assertMayChange(ctx, node);
+    if (dto.capacity) {
+      const [{ n }] = await this.db.select({ n: count() }).from(nodes)
+        .where(and(eq(nodes.parentId, id), eq(nodes.status, "active")));
+      if (n > dto.capacity) throw new BadRequestException(`${node.cote} already holds ${n}: capacity cannot be ${dto.capacity}`);
+    }
+    if (dto.layout) {
+      // The plan places the furniture of a room (cabinets, racks): not the room itself, not a box.
+      const parent = node.parentId ? await this.getNode(ctx, node.parentId) : null;
+      const level = await this.getLevel(ctx, node.levelTypeId);
+      if (!parent || parent.parentId || level.canHoldDocuments) {
+        throw new BadRequestException(`${node.cote} is not a piece of furniture standing in a room: it has no place on the plan`);
+      }
+    }
+    const [updated] = await this.db.update(nodes).set(dto).where(eq(nodes.id, id)).returning();
+    return updated;
+  }
+
+  /**
+   * Remove a place created by mistake. Only an empty place that never held anything: as soon as
+   * something happened there (a folder, a move, a récolement, an incident), its history keeps it.
+   */
+  async deleteNode(ctx: RequestContext, id: string) {
+    const node = await this.getNode(ctx, id);
+    await this.assertMayChange(ctx, node);
+    const [{ children }] = await this.db.select({ children: count() }).from(nodes).where(eq(nodes.parentId, id));
+    if (children > 0) throw new BadRequestException(`${node.cote} still contains ${children} place(s): empty it first`);
+    const [{ folders }] = await this.db.select({ folders: count() }).from(documents).where(eq(documents.nodeId, id));
+    if (folders > 0) throw new BadRequestException(`${node.cote} holds ${folders} folder(s): it cannot be deleted`);
+    try {
+      await this.db.delete(nodes).where(eq(nodes.id, id));
+    } catch (err: any) {
+      if ((err?.cause ?? err)?.code === "23503") {
+        throw new BadRequestException(`${node.cote} has a history (moves, checks, incidents…): it cannot be deleted`);
+      }
+      throw err;
+    }
+    return { deleted: true };
   }
 
   /** History of a box (moves, restitution, incidents). A box of another organisation answers 404. */
@@ -164,6 +248,29 @@ export class LocationsService {
     const node = await this.getNode(ctx, nodeId);
     if (node.kind !== "transit") throw new BadRequestException(`${node.cote} is not a bureau d'ordre (transit node)`);
     return node;
+  }
+
+  private async getLevel(ctx: RequestContext, id: string) {
+    const [level] = await this.db.select().from(levelTypes).where(and(eq(levelTypes.tenantId, ctx.tenantId), eq(levelTypes.id, id)));
+    if (!level) throw new NotFoundException("Level not found");
+    return level;
+  }
+
+  /** Levels go from big to small: a room holds shelves, a shelf holds boxes, a box holds folders only. */
+  private async assertCanContain(ctx: RequestContext, parent: Node, childLevel: typeof levelTypes.$inferSelect) {
+    if (parent.kind === "transit") throw new BadRequestException(`${parent.cote} is a bureau d'ordre: it holds pieces, not places`);
+    if (parent.kind === "virtual") throw new BadRequestException(`${parent.cote} is a virtual box: it holds folders, not places`);
+    const parentLevel = await this.getLevel(ctx, parent.levelTypeId);
+    if (parentLevel.canHoldDocuments) throw new BadRequestException(`${parent.cote} is a ${parentLevel.name}: it holds folders, not places`);
+    if (childLevel.depth <= parentLevel.depth) {
+      throw new BadRequestException(`A ${childLevel.name} cannot go inside a ${parentLevel.name}: levels go from the biggest to the smallest`);
+    }
+  }
+
+  /** Box: write access to its organisation. Shared place (room, shelf): admin only. */
+  private async assertMayChange(ctx: RequestContext, node: Node) {
+    if (node.organisationId) await this.tenancy.assertOrganisationAccess(ctx, node.organisationId, "write");
+    else if (ctx.role !== "admin") throw new ForbiddenException("Only an admin can change a shared place (room, shelf)");
   }
 
   private async assertHasRoom(ctx: RequestContext, parent: Node) {

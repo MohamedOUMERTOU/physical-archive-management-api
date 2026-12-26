@@ -40,7 +40,8 @@ await call("POST", "/setup", { name: "Cabinet Test", slug, adminEmail: "admin@te
 await call("GET", "/organisations", null, 401, null);
 await call("POST", "/auth/login", { tenantSlug: slug, email: "admin@test.ma", password: "wrong-password" }, 401, null);
 token = (await call("POST", "/auth/login", { tenantSlug: slug, email: "admin@test.ma", password: PW }, 201, null)).accessToken;
-await call("GET", "/auth/me");
+const me = await call("GET", "/auth/me");
+check("/auth/me names the cabinet", me.tenantName === "Cabinet Test" && me.tenantSlug === slug);
 const nova = await call("POST", "/organisations", { name: "Nova" });
 const gx = await call("POST", "/organisations", { name: "GX" });
 const archivist = await call("POST", "/users", { email: "archiviste@test.ma", fullName: "S. Alaoui", role: "archivist", password: PW });
@@ -67,6 +68,55 @@ await call("POST", "/nodes", { levelTypeId: room.id, cote: "NOPE" }, 403, viewer
 // The archivist only has access to GX: a box for Nova is refused as if Nova did not exist.
 await call("POST", "/nodes", { parentId: e06.id, levelTypeId: boxL.id, organisationId: nova.id, cote: "S1-E06-NOVA", withQr: true }, 404, arch);
 const bo = await call("POST", "/nodes", { levelTypeId: room.id, kind: "transit", cote: "BUREAU-ORDRE" });
+
+// Levels go from the biggest to the smallest, and a box only holds folders.
+await call("POST", "/nodes", { levelTypeId: boxL.id, organisationId: nova.id, cote: "TOP-BOX" }, 400);
+await call("POST", "/nodes", { parentId: b03.id, levelTypeId: shelfL.id, cote: "IN-BOX" }, 400);
+await call("POST", "/nodes", { parentId: e05.id, levelTypeId: room.id, cote: "ROOM-IN-SHELF" }, 400);
+await call("POST", "/nodes", { parentId: bo.id, levelTypeId: shelfL.id, cote: "IN-BO" }, 400);
+// Fixing a place: label and capacity (admin for a shared place, never below what it holds).
+const relabeled = await call("PATCH", `/nodes/${e06.id}`, { label: "Étagère 6" });
+check("shelf relabeled", relabeled.label === "Étagère 6");
+await call("PATCH", `/nodes/${e06.id}`, { label: "x" }, 403, arch);
+await call("PATCH", `/nodes/${e05.id}`, { capacity: 2 }, 400);
+// Room plan: a shelf standing in a room gets a wall, an order and a slide; null puts it back to automatic.
+const placed = await call("PATCH", `/nodes/${e06.id}`, { layout: { face: "f2", order: 1, offset: -40 } });
+check("shelf placed on the plan", placed.layout?.face === "f2" && placed.layout.offset === -40);
+const inTree = (await call("GET", "/nodes/tree")).find((r) => r.id === s1.id).children.find((c) => c.id === e06.id);
+check("plan returned by the tree", inTree.layout?.order === 1);
+await call("PATCH", `/nodes/${e06.id}`, { layout: { face: "f9", order: 1 } }, 400);
+await call("PATCH", `/nodes/${e06.id}`, { layout: { face: "f1", order: 1, offset: 300 } }, 400);
+await call("PATCH", `/nodes/${s1.id}`, { layout: { face: "f1", order: 1 } }, 400);   // a room is not on a plan
+await call("PATCH", `/nodes/${e06.id}`, { layout: { face: "f1", order: 2 } }, 403, arch);
+const unplaced = await call("PATCH", `/nodes/${e06.id}`, { layout: null });
+check("plan cleared", unplaced.layout === null);
+await call("PATCH", `/level-types/${shelfL.id}`, { name: "Rayonnage" });
+check("level renamed", (await call("GET", "/level-types")).some((l) => l.name === "Rayonnage"));
+await call("PATCH", `/level-types/${shelfL.id}`, { name: "Étagère" });
+// Insert "Rayon" between Étagère and Boîte: the box level moves down one step, existing places stay valid.
+const rayon = await call("POST", "/level-types", { name: "Rayon", beforeLevelId: boxL.id });
+const levelsNow = await call("GET", "/level-types");
+check("Rayon inserted above Boîte", levelsNow.map((l) => l.name).join(" > ") === "Salle > Étagère > Rayon > Boîte" && rayon.depth === 2);
+const tmpRayon = await call("POST", "/nodes", { parentId: e06.id, levelTypeId: rayon.id, cote: "S1-E06-R1" });
+await call("POST", "/nodes", { parentId: tmpRayon.id, levelTypeId: shelfL.id, cote: "BAD" }, 400);
+await call("DELETE", `/level-types/${rayon.id}`, null, 400); // still used by S1-E06-R1
+await call("DELETE", `/nodes/${tmpRayon.id}`);
+await call("DELETE", `/level-types/${rayon.id}`, null, 403, arch);
+await call("DELETE", `/level-types/${rayon.id}`);
+check("unused level deleted", (await call("GET", "/level-types")).map((l) => l.name).join(" > ") === "Salle > Étagère > Boîte");
+// Deleting a place: only when empty and without history.
+const tmp1 = await call("POST", "/nodes", { parentId: s1.id, levelTypeId: shelfL.id, cote: "S1-TMP1" });
+const tmp2 = await call("POST", "/nodes", { parentId: s1.id, levelTypeId: shelfL.id, cote: "S1-TMP2" });
+const tmpBox = await call("POST", "/nodes", { parentId: tmp1.id, levelTypeId: boxL.id, organisationId: nova.id, cote: "S1-TMP1-B01" });
+await call("DELETE", `/nodes/${tmp1.id}`, null, 400);
+await call("POST", `/nodes/${tmpBox.id}/move`, { toParentId: tmp2.id });
+const keptByHistory = await call("DELETE", `/nodes/${tmpBox.id}`, null, 400);
+check("a place with history is kept", /history/.test(keptByHistory?.message ?? ""));
+await call("DELETE", `/nodes/${e05.id}`, null, 400);
+const tmp3 = await call("POST", "/nodes", { parentId: s1.id, levelTypeId: shelfL.id, cote: "S1-TMP3" });
+await call("DELETE", `/nodes/${tmp3.id}`, null, 403, arch);
+await call("DELETE", `/nodes/${tmp3.id}`);
+check("empty new shelf deleted", !(await call("GET", "/nodes/tree"))[0].children.some((n) => n.cote === "S1-TMP3"));
 const tree = await call("GET", "/nodes/tree");
 check("tree has 2 roots (S1, bureau d'ordre)", tree.length === 2);
 

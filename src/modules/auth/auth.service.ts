@@ -25,8 +25,12 @@ export class AuthService {
   }
 
   async me(ctx: RequestContext) {
-    const [user] = await this.db.select({ id: users.id, email: users.email, fullName: users.fullName, role: users.role, tenantId: users.tenantId })
-      .from(users).where(and(eq(users.tenantId, ctx.tenantId), eq(users.id, ctx.userId)));
+    // With the cabinet's name and slug: each cabinet (tenant) is configured by its own admin.
+    const [user] = await this.db.select({
+      id: users.id, email: users.email, fullName: users.fullName, role: users.role,
+      tenantId: users.tenantId, tenantName: tenants.name, tenantSlug: tenants.slug,
+    }).from(users).innerJoin(tenants, eq(tenants.id, users.tenantId))
+      .where(and(eq(users.tenantId, ctx.tenantId), eq(users.id, ctx.userId)));
     if (!user) throw new UnauthorizedException();
     return user;
   }

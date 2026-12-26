@@ -1,4 +1,4 @@
-import { pgTable, uuid, text, integer, boolean, uniqueIndex, index, type AnyPgColumn } from "drizzle-orm/pg-core";
+import { pgTable, uuid, text, integer, boolean, jsonb, uniqueIndex, index, type AnyPgColumn } from "drizzle-orm/pg-core";
 import { createdAt, id, tenantId } from "./core";
 import { nodeKind, nodeStatus } from "./enums";
 import { organisations } from "./tenancy";
@@ -18,6 +18,8 @@ export const levelTypes = pgTable("level_types", {
 // 5. Nodes (physical tree). Only boxes carry a QR.
 //    A box belongs to ONE organisation; rooms and shelves are shared (organisation_id null).
 // ======================================================================
+export type NodeLayout = { face: "f1" | "f2" | "f3" | "f4" | "centre"; order: number; offset: number };
+
 export const nodes = pgTable("nodes", {
   id: id(),
   tenantId: tenantId(),
@@ -31,6 +33,9 @@ export const nodes = pgTable("nodes", {
   label: text("label"),
   path: text("path").notNull(),                  // materialized path for subtree queries
   capacity: integer("capacity"),
+  // Where a cabinet or rack stands on the room plan: which wall (or the centre), its order there and a
+  // small slide along the wall (-100..100 % of its free space). Null = placed automatically. Display only.
+  layout: jsonb("layout").$type<NodeLayout>(),
   createdAt: createdAt(),
 }, (t) => [
   uniqueIndex("nodes_tenant_cote_uq").on(t.tenantId, t.cote),

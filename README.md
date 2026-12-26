@@ -13,7 +13,7 @@ npm run db:local                  # Postgres without Docker, data in .data/pg, p
 #   or: docker compose up -d      # Postgres 16 on :5433
 npm run db:migrate                # creates the 20 tables and the history trigger
 npm run build && npm start        # http://localhost:3000
-npm run test:e2e                  # 224 end-to-end checks against the running API
+npm run test:e2e                  # 271 end-to-end checks against the running API
 ```
 
 `npm run db:local` keeps its data in `.data/pg` (ignored by git): stop it with Ctrl+C, start it again, the data is still there.
@@ -31,7 +31,7 @@ Import `postman/Archive-API.postman_collection.json`, then run the collection (R
 - Requests named `✗ …` are supposed to be refused (400, 403, 404, 409). They show the business rules at work.
 
 Change `baseUrl` in the collection variables if the API is not on `localhost:3000`.
-To regenerate the collection after adding endpoints: `python3 scripts/build-postman.py` (149 requests).
+To regenerate the collection after adding endpoints: `python3 scripts/build-postman.py` (160 requests).
 
 ## Architecture
 
@@ -129,7 +129,9 @@ Dependencies only go one way: no module depends on a module that depends on it.
 | GET/POST | `/organisations` | all / admin | Organisations (filtered by access) |
 | GET/POST | `/users` | admin | Users |
 | GET/POST/DELETE | `/access` | admin | Access per organisation |
-| GET/POST | `/level-types` | all / admin | Room, shelf, box… |
+| GET/POST | `/level-types` | all / admin | Room, cabinet, shelf, box… `beforeLevelId` inserts a level above another one |
+| PATCH/DELETE | `/level-types/:id` | admin | Rename a level; delete one that no place uses |
+| PATCH/DELETE | `/nodes/:id` | write | Change cote, label, capacity, `layout` (room plan: wall `f1`–`f4` or `centre`, order, slide −100…100; only for furniture standing in a room; `null` = automatic); delete an empty place that has no history |
 | POST | `/nodes` | write | Create a place (`withQr: true` for a box) |
 | GET | `/nodes/tree` | all | Physical tree |
 | POST | `/nodes/:id/move` | write | Move a box or shelf |
