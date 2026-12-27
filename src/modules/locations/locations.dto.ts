@@ -43,3 +43,18 @@ export type UpdateNodeDto = z.infer<typeof UpdateNodeDto>;
 
 export const MoveNodeDto = z.object({ toParentId: z.string().uuid() });
 export type MoveNodeDto = z.infer<typeof MoveNodeDto>;
+
+/** One spreadsheet row of the place import: parent cote, cote, label, company, capacity, level (default: box). */
+const cell = z.preprocess((v) => (v === null || v === undefined ? undefined : String(v)), z.string().optional());
+export const ImportNodeRow = z.object({
+  ligne: z.number().int().positive().optional(),
+  parent: cell, niveau: cell, societe: cell, libelle: cell, capacite: cell,
+  cote: z.preprocess((v) => (v == null ? "" : String(v)), z.string()),
+});
+export const ImportNodesDto = z.object({
+  rows: z.array(ImportNodeRow).min(1, "le fichier est vide").max(2000, "2 000 lignes au plus par import"),
+  dryRun: z.boolean().default(true),
+  /** all = one wrong row rejects the whole file; valid = valid rows are created, wrong ones are only reported */
+  mode: z.enum(["all", "valid"]).default("all"),
+});
+export type ImportNodesDto = z.infer<typeof ImportNodesDto>;

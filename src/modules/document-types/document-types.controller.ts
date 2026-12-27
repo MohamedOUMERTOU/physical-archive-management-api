@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post } from "@nestjs/common";
+import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post } from "@nestjs/common";
 import { Roles } from "../../common/auth/decorators";
 import { ZodValidationPipe } from "../../common/http/zod-validation.pipe";
 import { Ctx, RequestContext } from "../../common/http/request-context.decorator";
@@ -33,5 +33,11 @@ export class DocumentTypesController {
     @Body(new ZodValidationPipe(UpdateDocumentTypeDto)) dto: UpdateDocumentTypeDto,
   ) {
     return this.types.update(ctx, id, dto);
+  }
+
+  @Roles("admin")
+  @Delete(":id")
+  remove(@Ctx() ctx: RequestContext, @Param("id", ParseUUIDPipe) id: string) {
+    return this.types.remove(ctx, id);
   }
 }

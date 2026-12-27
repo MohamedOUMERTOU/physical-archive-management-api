@@ -1,5 +1,5 @@
 import { BadRequestException, Inject, Injectable, NotFoundException } from "@nestjs/common";
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { SQL, and, asc, count, eq, ilike, inArray, or, sql } from "drizzle-orm";
 import { DB, Db } from "../../database/database.module";
 import { documents, dossierPieces } from "../../database/schema";
 import { RequestContext } from "../../common/http/request-context.decorator";
@@ -53,15 +53,35 @@ export class DocumentsService {
   }
 
   async list(ctx: RequestContext, q: ListDocumentsQuery) {
-    const where = [eq(documents.tenantId, ctx.tenantId)];
+    const where: SQL[] = [eq(documents.tenantId, ctx.tenantId)];
     const allowed = await this.tenancy.accessibleOrganisationIds(ctx);
+    const empty = q.page ? { items: [], total: 0, page: q.page, pageSize: q.pageSize } : [];
     if (allowed) {
-      if (!allowed.length) return [];
+      if (!allowed.length) return empty;
       where.push(inArray(documents.organisationId, allowed));
     }
     if (q.organisationId) where.push(eq(documents.organisationId, q.organisationId));
     if (q.incomplete) where.push(eq(documents.isComplete, q.incomplete === "false"));
-    return this.db.select().from(documents).where(and(...where)).orderBy(asc(documents.series), asc(documents.number));
+    if (q.documentTypeId) where.push(eq(documents.documentTypeId, q.documentTypeId));
+    if (q.nodeId) where.push(eq(documents.nodeId, q.nodeId));
+    if (q.status) where.push(eq(documents.status, q.status));
+    // Every word must appear somewhere: "bennani 2025" finds the folder whose name and series match.
+    for (const word of (q.q ?? "").split(/\s+/).filter(Boolean).slice(0, 6)) {
+      const like = `%${word.replace(/[\\%_]/g, (c) => "\\" + c)}%`;
+      where.push(or(
+        ilike(documents.cote, like), ilike(documents.title, like), ilike(documents.series, like),
+        sql`${documents.metadata}::text ilike ${like}`,
+        sql`${documents.number}::text = ${word}`,
+      )!);
+    }
+    const order = [asc(documents.series), asc(documents.number), asc(documents.cote)];
+    if (!q.page) return this.db.select().from(documents).where(and(...where)).orderBy(...order);
+    const [items, [{ total }]] = await Promise.all([
+      this.db.select().from(documents).where(and(...where)).orderBy(...order)
+        .limit(q.pageSize).offset((q.page - 1) * q.pageSize),
+      this.db.select({ total: count() }).from(documents).where(and(...where)),
+    ]);
+    return { items, total, page: q.page, pageSize: q.pageSize };
   }
 
   /** Loads a folder and checks the caller may see it ("read") or change it ("write"). */

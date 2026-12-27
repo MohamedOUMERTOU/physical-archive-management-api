@@ -1,13 +1,14 @@
-import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post } from "@nestjs/common";
+import { Body, Controller, HttpCode, Delete, Get, Param, ParseUUIDPipe, Patch, Post } from "@nestjs/common";
 import { CanWrite, Roles } from "../../common/auth/decorators";
 import { ZodValidationPipe } from "../../common/http/zod-validation.pipe";
 import { Ctx, RequestContext } from "../../common/http/request-context.decorator";
-import { CreateLevelTypeDto, CreateNodeDto, MoveNodeDto, UpdateLevelTypeDto, UpdateNodeDto } from "./locations.dto";
+import { CreateLevelTypeDto, CreateNodeDto, ImportNodesDto, MoveNodeDto, UpdateLevelTypeDto, UpdateNodeDto } from "./locations.dto";
 import { LocationsService } from "./locations.service";
+import { LocationsImportService } from "./locations-import.service";
 
 @Controller()
 export class LocationsController {
-  constructor(private readonly locations: LocationsService) {}
+  constructor(private readonly locations: LocationsService, private readonly importer: LocationsImportService) {}
 
   @Get("level-types")
   listLevelTypes(@Ctx() ctx: RequestContext) {
@@ -35,6 +36,14 @@ export class LocationsController {
   @Get("nodes/tree")
   tree(@Ctx() ctx: RequestContext) {
     return this.locations.tree(ctx);
+  }
+
+  /** Bulk creation of boxes (or places) from a spreadsheet: dryRun checks, otherwise creates them all. */
+  @CanWrite()
+  @Post("nodes/import")
+  @HttpCode(200)
+  importNodes(@Ctx() ctx: RequestContext, @Body(new ZodValidationPipe(ImportNodesDto)) dto: ImportNodesDto) {
+    return this.importer.import(ctx, dto);
   }
 
   @CanWrite()

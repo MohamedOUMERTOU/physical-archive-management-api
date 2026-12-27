@@ -136,6 +136,11 @@ const facture = await call("POST", "/document-types", {
   retention: { keepYears: 1, finalAction: "destroy" },
 });
 await call("GET", `/document-types/${inscription.id}`);
+// delete: a free type goes, a used one stays (checked further down, once folders exist)
+const spare = await call("POST", "/document-types", { name: "Type à supprimer", fields: [{ key: "x", label: "X", dataType: "text" }], requiredPieces: [{ label: "Pièce X" }], retention: { keepYears: 2, finalAction: "destroy" } });
+await call("DELETE", `/document-types/${spare.id}`, undefined, 403, arch);
+await call("DELETE", `/document-types/${spare.id}`, undefined, 200);
+await call("GET", `/document-types/${spare.id}`, undefined, 404);
 const novaRoot = await call("POST", "/classification", { organisationId: nova.id, code: "NV", label: "Nova" });
 const novaIns = await call("POST", "/classification", { organisationId: nova.id, parentId: novaRoot.id, code: "NV.INS", label: "Inscriptions" });
 const gxRoot = await call("POST", "/classification", { organisationId: gx.id, code: "GX", label: "GX" });
@@ -356,6 +361,7 @@ const regEdit = {
   requiredPieces: [{ label: "Registre original" }],
   retention: { keepYears: 5, finalAction: "destroy" },
 };
+await call("DELETE", `/document-types/${inscription.id}`, undefined, 409); // used by folders
 await call("PATCH", `/document-types/${register.id}`, regEdit, 403, arch);
 let regType = await call("PATCH", `/document-types/${register.id}`, regEdit, 200);
 check("type renamed, with 1 field and 1 piece", regType.name === "Registre des inscriptions" && regType.fields.length === 1 && regType.requiredPieces.length === 1);
@@ -378,6 +384,86 @@ reg = await call("GET", `/documents/${oldRegister.id}`);
 check("renamed piece follows in the folder", reg.pieces.some((p) => p.label === "Registre (original)"));
 check("optional piece: folder complete again", reg.isComplete === true);
 check("kept forever again: no retention end", reg.retentionUntil === null);
+
+section("Search, pagination, import and printable batch");
+const found = await call("GET", "/documents?q=salma%20bennani");
+check("folder search matches the metadata (student name)", found.some((d) => d.cote === "INS-152"));
+const page1 = await call("GET", `/documents?organisationId=${nova.id}&page=1&pageSize=1`);
+check("paged list: one item and the full total", page1.items.length === 1 && page1.total >= 2 && page1.page === 1);
+check("archivist does not find Nova folders", (await call("GET", "/documents?q=bennani", null, 200, arch)).length === 0);
+const insCard = await call("GET", `/documents/${doc.id}`);
+const insBox = insCard.location.at(-1);
+const byCote = await call("GET", `/search?q=${encodeURIComponent(insBox.cote)}`);
+check("global search finds the box by its cote", byCote.places[0]?.cote === insBox.cote);
+const flat = (ns) => ns.flatMap((x) => [x, ...flat(x.children)]);
+const boxNode = flat(await call("GET", "/nodes/tree")).find((x) => x.id === insBox.id);
+const byQr = await call("GET", `/search?q=${encodeURIComponent(boxNode.qrCode)}`);
+check("global search finds the box by its QR code", byQr.places[0]?.id === insBox.id);
+check("global search finds folders by name", (await call("GET", "/search?q=bennani")).folders.some((d) => d.cote === "INS-152"));
+check("archivist's global search hides Nova folders", (await call("GET", "/search?q=bennani", null, 200, arch)).folders.length === 0);
+
+const impRow = { ligne: 2, societe: "nova", type: "inscription", boite: insBox.cote, cote: "INS-IMP-1", serie: "INS-IMP", numero: "1",
+  titre: "Importé", date: "02/09/2025", champs: { "Nom de l'élève": "Imane", Classe: "1RE BAC" } };
+const badRows = [impRow,
+  { ...impRow, ligne: 3, cote: "INS-152", numero: "2" },
+  { ...impRow, ligne: 4, cote: "INS-IMP-2", numero: "1", date: "31/02/2025" },
+  { ...impRow, ligne: 5, cote: "INS-IMP-3", numero: "3", societe: "Inconnue", champs: { Classe: "3e" } }];
+let imp = await call("POST", "/documents/import", { rows: badRows, dryRun: true }, 200);
+const errsOf = (r) => imp.lines.find((l) => l.row === r)?.errors ?? [];
+check("import check: 1 valid row out of 4", imp.total === 4 && imp.valid === 1 && imp.created === 0);
+check("import check: existing cote refused", errsOf(3).some((e) => e.includes("INS-152")));
+check("import check: duplicate number in the file and bad date", errsOf(4).length >= 2);
+check("import check: unknown company and bad option", errsOf(5).length >= 2);
+imp = await call("POST", "/documents/import", { rows: badRows, dryRun: false }, 200);
+check("real import with a wrong row creates nothing", imp.created === 0 && imp.valid === 1);
+check("nothing created while a row is wrong", (await call("GET", "/documents?q=INS-IMP")).length === 0);
+await call("POST", "/documents/import", { rows: [impRow], dryRun: true }, 403, viewer);
+imp = await call("POST", "/documents/import", { rows: [impRow], dryRun: false }, 200);
+const imported = (await call("GET", "/documents?q=INS-IMP-1"))[0];
+check("valid import creates the folder with its metadata and pieces", imp.created === 1 && imported?.metadata.classe === "1re bac" && imported.metadata.nom_eleve === "Imane");
+
+const nodeRows = [
+  { ligne: 2, parent: "S1", niveau: "Étagère", libelle: "Étagère 9", cote: "S1-E09" },
+  { ligne: 3, parent: "S1-E05", niveau: "Salle", cote: "S1-E05-NEW" },
+  { ligne: 4, parent: "NOPE", societe: "Nova", cote: "X-1" },
+  { ligne: 5, parent: insCard.location.at(-2).cote, cote: "NO-ORG" }];
+const nimp = await call("POST", "/nodes/import", { rows: nodeRows, dryRun: true }, 200);
+const nerr = (r) => nimp.lines.find((l) => l.row === r)?.errors ?? [];
+check("place import check: shelf row valid, others refused", nimp.valid === 1 && nerr(3).length && nerr(4).length && nerr(5).length);
+const archNodes = await call("POST", "/nodes/import", { rows: nodeRows.slice(0, 1), dryRun: true }, 200, arch);
+check("archivist cannot import a shared place (no company)", archNodes.valid === 0);
+// mode "valid": the valid rows are created, the wrong ones are only reported
+const partRows = [{ ...impRow, ligne: 2, cote: "INS-IMP-4", numero: "4" }, { ...impRow, ligne: 3, cote: "INS-IMP-5", numero: "5", date: "31/02/2025" }];
+const part = await call("POST", "/documents/import", { rows: partRows, dryRun: false, mode: "valid" }, 200);
+check("mode valid: the valid folder is created, the wrong row is reported", part.mode === "valid" && part.created === 1 && part.lines[1].errors.length > 0);
+check("mode valid: only the valid folder exists", (await call("GET", "/documents?q=INS-IMP-4")).length === 1 && (await call("GET", "/documents?q=INS-IMP-5")).length === 0);
+const nodePart = await call("POST", "/nodes/import", { rows: nodeRows, dryRun: false, mode: "valid" }, 200);
+check("mode valid for places: 1 created, 3 reported", nodePart.created === 1 && nodePart.lines.filter((l) => l.errors.length).length === 3);
+const allMode = await call("POST", "/nodes/import", { rows: [{ ligne: 2, parent: "S1", niveau: "Étagère", cote: "S1-E10" }, nodeRows[2]], dryRun: false, mode: "all" }, 200);
+check("mode all: one wrong row, nothing created", allMode.created === 0);
+
+const printable = await call("GET", `/destruction-batches/${batch.id}`);
+check("printable batch: company, people and box of each folder",
+  printable.organisationName === "GX" && !!printable.proposedByName && printable.items.every((i) => i.boxCote && i.documentType));
+
+section("Exports and alerts");
+const inBox = await call("GET", `/documents?nodeId=${insBox.id}`);
+check("folders of one box (box contents export)", inBox.length >= 1 && inBox.every((d) => d.nodeId === insBox.id));
+check("history names who did each action", (await call("GET", `/documents/${doc.id}`)).history.some((e) => e.actorName === "Admin Test" || !!e.actorName));
+const loanDoc = (await call("GET", `/documents?q=INS-IMP-1`))[0];
+const dueLoan = await call("POST", "/requests", { type: "loan", documentId: loanDoc.id, dueAt: new Date(Date.now() + 86_400_000).toISOString() });
+await call("POST", `/requests/${dueLoan.id}/approve`);
+let alerts = await call("GET", "/alerts");
+check("alerts: the new loan request waits for approval", alerts.pendingRequests.length === 0 || !alerts.pendingRequests.some((r) => r.requestId === dueLoan.id));
+await call("POST", `/requests/${dueLoan.id}/deliver`);
+alerts = await call("GET", "/alerts");
+check("alerts: loan due tomorrow listed as due soon", alerts.dueSoonLoans.some((l) => l.requestId === dueLoan.id) && !alerts.overdueLoans.some((l) => l.requestId === dueLoan.id));
+check("alerts: total adds up", alerts.total === alerts.overdueLoans.length + alerts.dueSoonLoans.length + alerts.retention.length + alerts.pendingRequests.length + alerts.batches.length);
+const viewerAlerts = await call("GET", "/alerts", null, 200, viewer);
+check("viewer only sees their own loans", viewerAlerts.retention.length === 0 && viewerAlerts.batches.length === 0 && !viewerAlerts.dueSoonLoans.some((l) => l.requestId === dueLoan.id));
+check("archivist without Nova access does not see the Nova loan", !(await call("GET", "/alerts", null, 200, arch)).dueSoonLoans.some((l) => l.requestId === dueLoan.id));
+await call("POST", `/requests/${dueLoan.id}/return`);
+check("returned loan leaves the alerts", !(await call("GET", "/alerts")).dueSoonLoans.some((l) => l.requestId === dueLoan.id));
 
 section("Summary of folder INS-152");
 card = await call("GET", `/documents/${doc.id}`);

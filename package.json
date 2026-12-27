@@ -10,6 +10,7 @@
     "db:migrate": "drizzle-kit migrate",
     "db:push": "drizzle-kit push",
     "db:local": "node scripts/local-db.mjs",
+    "cabinet:init": "node scripts/init-cabinet.mjs",
     "test:e2e": "node scripts/scenario.mjs",
     "postman:build": "python3 scripts/build-postman.py"
   },

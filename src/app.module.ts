@@ -12,6 +12,8 @@ import { RequestsModule } from "./modules/requests/requests.module";
 import { DestructionModule } from "./modules/destruction/destruction.module";
 import { IncidentsModule } from "./modules/incidents/incidents.module";
 import { InventoryModule } from "./modules/inventory/inventory.module";
+import { SearchModule } from "./modules/search/search.module";
+import { AlertsModule } from "./modules/alerts/alerts.module";
 
 @Module({
   imports: [
@@ -28,6 +30,8 @@ import { InventoryModule } from "./modules/inventory/inventory.module";
     DestructionModule,   // end of retention, double approval, procès-verbal
     IncidentsModule,     // lost or damaged boxes and folders
     InventoryModule,     // récolement
+    SearchModule,        // global search (header)
+    AlertsModule,        // alerts (header bell)
   ],
 })
 export class AppModule {}

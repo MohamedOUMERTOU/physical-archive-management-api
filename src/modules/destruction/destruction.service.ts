@@ -1,7 +1,7 @@
 import { BadRequestException, Inject, Injectable, NotFoundException } from "@nestjs/common";
 import { and, desc, eq, inArray, lte, ne, notInArray, SQL } from "drizzle-orm";
 import { DB, Db, Tx } from "../../database/database.module";
-import { destructionBatches, destructionItems, documents, organisations, retentionRules } from "../../database/schema";
+import { destructionBatches, destructionItems, documents, documentTypes, nodes, organisations, retentionRules, users } from "../../database/schema";
 import { RequestContext } from "../../common/http/request-context.decorator";
 import { HistoryService } from "../history/history.service";
 import { TenancyService } from "../tenancy/tenancy.service";
@@ -80,10 +80,25 @@ export class DestructionService {
       itemId: destructionItems.id, documentId: documents.id, cote: documents.cote, title: documents.title,
       retentionUntil: destructionItems.retentionUntilSnapshot, excluded: destructionItems.excluded,
       exclusionReason: destructionItems.exclusionReason, status: documents.status,
+      // For the printed bordereau / procès-verbal: series, type, date and box of each folder.
+      series: documents.series, number: documents.number, documentDate: documents.documentDate,
+      documentType: documentTypes.name, boxCote: nodes.cote,
     }).from(destructionItems)
       .innerJoin(documents, eq(documents.id, destructionItems.documentId))
-      .where(eq(destructionItems.batchId, id));
-    return { ...batch, items };
+      .innerJoin(documentTypes, eq(documentTypes.id, documents.documentTypeId))
+      .innerJoin(nodes, eq(nodes.id, documents.nodeId))
+      .where(eq(destructionItems.batchId, id))
+      .orderBy(documents.cote);
+    // Names, not ids, so the printed documents say who proposed, approved and executed.
+    const ids = [batch.proposedBy, batch.approvedBy, batch.executedBy].filter((x): x is string => !!x);
+    const people = ids.length ? await this.db.select({ id: users.id, fullName: users.fullName }).from(users).where(inArray(users.id, ids)) : [];
+    const nameOf = (uid: string | null) => people.find((p) => p.id === uid)?.fullName ?? null;
+    const [org] = await this.db.select({ name: organisations.name }).from(organisations).where(eq(organisations.id, batch.organisationId));
+    return {
+      ...batch, organisationName: org?.name ?? null,
+      proposedByName: nameOf(batch.proposedBy), approvedByName: nameOf(batch.approvedBy), executedByName: nameOf(batch.executedBy),
+      items,
+    };
   }
 
   /** Take a folder out of the batch before it is executed (the client wants to keep it, a dispute started...). */

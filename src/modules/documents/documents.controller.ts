@@ -1,13 +1,14 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Query } from "@nestjs/common";
+import { Body, Controller, HttpCode, Get, Param, ParseUUIDPipe, Post, Query } from "@nestjs/common";
 import { CanWrite, Roles } from "../../common/auth/decorators";
 import { ZodValidationPipe } from "../../common/http/zod-validation.pipe";
 import { Ctx, RequestContext } from "../../common/http/request-context.decorator";
-import { CreateDocumentDto, LegalHoldDto, ListDocumentsQuery, MoveDocumentDto } from "./documents.dto";
+import { CreateDocumentDto, ImportDocumentsDto, LegalHoldDto, ListDocumentsQuery, MoveDocumentDto } from "./documents.dto";
 import { DocumentsService } from "./documents.service";
+import { DocumentsImportService } from "./documents-import.service";
 
 @Controller("documents")
 export class DocumentsController {
-  constructor(private readonly documents: DocumentsService) {}
+  constructor(private readonly documents: DocumentsService, private readonly importer: DocumentsImportService) {}
 
   @Get()
   list(@Ctx() ctx: RequestContext, @Query(new ZodValidationPipe(ListDocumentsQuery)) q: ListDocumentsQuery) {
@@ -23,6 +24,14 @@ export class DocumentsController {
   @Post()
   create(@Ctx() ctx: RequestContext, @Body(new ZodValidationPipe(CreateDocumentDto)) dto: CreateDocumentDto) {
     return this.documents.create(ctx, dto);
+  }
+
+  /** Bulk creation from a spreadsheet: checks every row (dryRun) or creates them all. */
+  @CanWrite()
+  @Post("import")
+  @HttpCode(200)
+  import(@Ctx() ctx: RequestContext, @Body(new ZodValidationPipe(ImportDocumentsDto)) dto: ImportDocumentsDto) {
+    return this.importer.import(ctx, dto);
   }
 
   @CanWrite()

@@ -1,4 +1,4 @@
-import { BadRequestException, Inject, Injectable, NotFoundException } from "@nestjs/common";
+import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from "@nestjs/common";
 import { and, asc, count, eq, inArray, isNotNull, notInArray, sql } from "drizzle-orm";
 import { DB, Db } from "../../database/database.module";
 import { documents, documentTypes, dossierPieces, metadataFields, requiredPieces, retentionRules } from "../../database/schema";
@@ -117,6 +117,24 @@ export class DocumentTypesService {
       }
     });
     return this.getFull(ctx, id);
+  }
+
+  /**
+   * Deletes a type that no folder uses, with its fields, expected pieces and retention rule.
+   * A type in use is refused: its folders need it (metadata schema, completeness, retention).
+   */
+  async remove(ctx: RequestContext, id: string) {
+    await this.get(ctx, id);
+    const [{ n }] = await this.db.select({ n: count() }).from(documents)
+      .where(and(eq(documents.tenantId, ctx.tenantId), eq(documents.documentTypeId, id)));
+    if (n > 0) throw new ConflictException(`Type in use by ${n} folder(s): it cannot be deleted`);
+    await this.db.transaction(async (tx) => {
+      await tx.delete(metadataFields).where(eq(metadataFields.documentTypeId, id));
+      await tx.delete(requiredPieces).where(eq(requiredPieces.documentTypeId, id));
+      await tx.delete(retentionRules).where(eq(retentionRules.documentTypeId, id));
+      await tx.delete(documentTypes).where(and(eq(documentTypes.tenantId, ctx.tenantId), eq(documentTypes.id, id)));
+    });
+    return { deleted: true };
   }
 
   list(ctx: RequestContext) {
